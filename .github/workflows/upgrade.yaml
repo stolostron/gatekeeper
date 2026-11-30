@@ -18,7 +18,7 @@ env:
 jobs:
   helm_upgrade:
     name: "[Helm] Upgrade test"
-    runs-on: oracle-vm-8cpu-32gb-x86-64
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
