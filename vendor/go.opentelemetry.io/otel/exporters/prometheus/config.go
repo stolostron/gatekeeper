@@ -1,13 +1,11 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package prometheus // import "go.opentelemetry.io/otel/exporters/prometheus"
+package prometheus
 
 import (
-	"strings"
-
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/common/model"
+	"github.com/prometheus/otlptranslator"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric"
@@ -17,8 +15,7 @@ import (
 type config struct {
 	registerer               prometheus.Registerer
 	disableTargetInfo        bool
-	withoutUnits             bool
-	withoutCounterSuffixes   bool
+	translationStrategy      otlptranslator.TranslationStrategyOption
 	readerOpts               []metric.ManualReaderOption
 	disableScopeInfo         bool
 	namespace                string
@@ -30,6 +27,10 @@ func newConfig(opts ...Option) config {
 	cfg := config{}
 	for _, opt := range opts {
 		cfg = opt.apply(cfg)
+	}
+
+	if cfg.translationStrategy == "" {
+		cfg.translationStrategy = otlptranslator.UnderscoreEscapingWithSuffixes
 	}
 
 	if cfg.registerer == nil {
@@ -63,6 +64,7 @@ func WithRegisterer(reg prometheus.Registerer) Option {
 // WithAggregationSelector configure the Aggregation Selector the exporter will
 // use. If no AggregationSelector is provided the DefaultAggregationSelector is
 // used.
+// If agg is nil, this option does nothing.
 func WithAggregationSelector(agg metric.AggregationSelector) Option {
 	return optionFunc(func(cfg config) config {
 		cfg.readerOpts = append(cfg.readerOpts, metric.WithAggregationSelector(agg))
@@ -72,6 +74,7 @@ func WithAggregationSelector(agg metric.AggregationSelector) Option {
 
 // WithProducer configure the metric Producer the exporter will use as a source
 // of external metric data.
+// If producer is nil, this option does nothing.
 func WithProducer(producer metric.Producer) Option {
 	return optionFunc(func(cfg config) config {
 		cfg.readerOpts = append(cfg.readerOpts, metric.WithProducer(producer))
@@ -89,37 +92,25 @@ func WithoutTargetInfo() Option {
 	})
 }
 
-// WithoutUnits disables exporter's addition of unit suffixes to metric names,
-// and will also prevent unit comments from being added in OpenMetrics once
-// unit comments are supported.
+// WithTranslationStrategy provides a standardized way to define how metric and
+// label names should be handled during translation to Prometheus format. See:
+// https://github.com/open-telemetry/opentelemetry-specification/blob/v1.48.0/specification/metrics/sdk_exporters/prometheus.md#configuration.
+// The recommended approach is to use either
+// [otlptranslator.UnderscoreEscapingWithSuffixes] for full Prometheus-style
+// compatibility or [otlptranslator.NoTranslation] for OpenTelemetry-style names.
 //
-// By default, metric names include a unit suffix to follow Prometheus naming
-// conventions. For example, the counter metric request.duration, with unit
-// milliseconds would become request_duration_milliseconds_total.
-// With this option set, the name would instead be request_duration_total.
-func WithoutUnits() Option {
+// If this option is not used, the exporter defaults to
+// [otlptranslator.UnderscoreEscapingWithSuffixes]. Users wanting a different
+// translation strategy should specify it explicitly.
+func WithTranslationStrategy(strategy otlptranslator.TranslationStrategyOption) Option {
 	return optionFunc(func(cfg config) config {
-		cfg.withoutUnits = true
+		cfg.translationStrategy = strategy
 		return cfg
 	})
 }
 
-// WithoutCounterSuffixes disables exporter's addition _total suffixes on counters.
-//
-// By default, metric names include a _total suffix to follow Prometheus naming
-// conventions. For example, the counter metric happy.people would become
-// happy_people_total. With this option set, the name would instead be
-// happy_people.
-func WithoutCounterSuffixes() Option {
-	return optionFunc(func(cfg config) config {
-		cfg.withoutCounterSuffixes = true
-		return cfg
-	})
-}
-
-// WithoutScopeInfo configures the Exporter to not export the otel_scope_info metric.
-// If not specified, the Exporter will create a otel_scope_info metric containing
-// the metrics' Instrumentation Scope, and also add labels about Instrumentation Scope to all metric points.
+// WithoutScopeInfo configures the Exporter to not export
+// labels about Instrumentation Scope to all metric points.
 func WithoutScopeInfo() Option {
 	return optionFunc(func(cfg config) config {
 		cfg.disableScopeInfo = true
@@ -127,21 +118,13 @@ func WithoutScopeInfo() Option {
 	})
 }
 
-// WithNamespace configures the Exporter to prefix metric with the given namespace.
-// Metadata metrics such as target_info and otel_scope_info are not prefixed since these
-// have special behavior based on their name.
+// WithNamespace configures the Exporter to prefix metric with the given
+// namespace. Metadata metrics such as target_info are not prefixed since these
+// have special behavior based on their name. Namespaces will be prepended even
+// if [otlptranslator.NoTranslation] is set as a translation strategy. If the provided namespace
+// is empty, nothing will be prepended to metric names.
 func WithNamespace(ns string) Option {
 	return optionFunc(func(cfg config) config {
-		if model.NameValidationScheme != model.UTF8Validation {
-			// Only sanitize if prometheus does not support UTF-8.
-			ns = model.EscapeName(ns, model.NameEscapingScheme)
-		}
-		if !strings.HasSuffix(ns, "_") {
-			// namespace and metric names should be separated with an underscore,
-			// adds a trailing underscore if there is not one already.
-			ns = ns + "_"
-		}
-
 		cfg.namespace = ns
 		return cfg
 	})
